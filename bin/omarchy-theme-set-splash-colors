@@ -100,23 +100,26 @@ publish_shutdown_icon() {
 failed=0
 
 # The ESP Limine boots from, where the UKIs and so systemd-stub live. A machine
-# whose boot chain has no such ESP (a platform that boots its own way) has no
-# splash credential to write.
-esp=/boot
-if [[ -f /etc/default/limine ]]; then
-  configured=$(sed -n 's/^ESP_PATH=["'\'']\?\([^"'\'']*\).*/\1/p' /etc/default/limine | tail -n 1)
-  esp=${configured:-$esp}
-fi
-if mountpoint -q "$esp"; then
-  if mkdir -p "$esp/${CREDENTIAL%/*}" && publish "$esp/$CREDENTIAL"; then
-    :
-  else
-    echo "omarchy-theme-set-splash-colors: cannot write $esp/$CREDENTIAL" >&2
+# whose boot chain has no such ESP (a platform that boots its own way, such as
+# Apple Silicon or a Googlebook whose boot tool still reads /etc/default/limine
+# for the kernel command line) has no splash credential to write.
+if [[ $(omarchy-boot-backend) != "none" ]]; then
+  esp=/boot
+  if [[ -f /etc/default/limine ]]; then
+    configured=$(sed -n 's/^ESP_PATH=["'\'']\?\([^"'\'']*\).*/\1/p' /etc/default/limine | tail -n 1)
+    esp=${configured:-$esp}
+  fi
+  if mountpoint -q "$esp"; then
+    if mkdir -p "$esp/${CREDENTIAL%/*}" && publish "$esp/$CREDENTIAL"; then
+      :
+    else
+      echo "omarchy-theme-set-splash-colors: cannot write $esp/$CREDENTIAL" >&2
+      failed=1
+    fi
+  elif [[ -f /etc/default/limine ]]; then
+    echo "omarchy-theme-set-splash-colors: the ESP at $esp is not mounted" >&2
     failed=1
   fi
-elif [[ -f /etc/default/limine ]]; then
-  echo "omarchy-theme-set-splash-colors: the ESP at $esp is not mounted" >&2
-  failed=1
 fi
 
 install -d -m 0755 -o root -g root "$SYSTEM_DIR"

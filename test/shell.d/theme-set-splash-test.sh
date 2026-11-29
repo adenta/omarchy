@@ -298,6 +298,8 @@ if (( EUID == 0 )) || unshare --user --map-root-user --mount true 2>/dev/null; t
   ns_decoy="$test_tmp/decoy-target"
   mkdir -p "$ns_dir" "$ns_boot" "$ns_bin"
   ln -s "$ROOT/bin/omarchy-theme-set-splash-icon" "$ns_bin/omarchy-theme-set-splash-icon"
+  printf '#!/bin/bash\necho limine\n' >"$ns_bin/omarchy-boot-backend"
+  chmod +x "$ns_bin/omarchy-boot-backend"
   printf 'untouched' >"$ns_decoy"
   ln -s "$ns_decoy" "$ns_dir/shutdown.png"
 
@@ -341,6 +343,51 @@ if (( EUID == 0 )) || unshare --user --map-root-user --mount true 2>/dev/null; t
     [[ -z $(find "$ns_dir" -maxdepth 1 -name '.shutdown.png.*') ]] || fail "failed icon render removes its staged temp file"
     grep -q '^# ' "$ns_dir/colors" || fail "failed icon render adds a retry comment to colors"
     pass "failed icon render returns non-zero, cleans up staged temp file, and marks colors for retry"
+
+    # A platform with no managed ESP boot backend (e.g. a Googlebook whose boot
+    # tool still reads /etc/default/limine for the kernel command line) must
+    # skip the ESP credential without failing even when /etc/default/limine
+    # names an unmounted ESP_PATH.
+    if [[ -f /etc/default/limine ]]; then
+      rm -f "$ns_bin/omarchy-theme-set-splash-icon"
+      ln -s "$ROOT/bin/omarchy-theme-set-splash-icon" "$ns_bin/omarchy-theme-set-splash-icon"
+      ns_unmounted_esp="$test_tmp/ns-unmounted-esp"
+      ns_limine="$test_tmp/ns-limine"
+      mkdir -p "$ns_unmounted_esp"
+      printf 'ESP_PATH="%s"\n' "$ns_unmounted_esp" >"$ns_limine"
+
+      run_in_ns_with_limine() {
+        local bg=$1 fg=$2 accent=$3 err=$4
+        local -a unshare_cmd=(unshare --mount)
+        if (( EUID != 0 )); then
+          unshare_cmd=(unshare --user --map-root-user --mount)
+        fi
+        "${unshare_cmd[@]}" bash -euo pipefail -c '
+          mount --bind "$1" /var/lib/omarchy/login
+          mount --bind "$2" /etc/default/limine
+          mount --bind "$3" /usr/local/bin
+          "$4" "$5" "$6" "$7" "$8"
+        ' _ "$ns_dir" "$ns_limine" "$ns_bin" "$ROOT/bin/omarchy-theme-set-splash-colors" "$bg" "$fg" "$accent" "$err"
+      }
+
+      printf '#!/bin/bash\necho none\n' >"$ns_bin/omarchy-boot-backend"
+      chmod +x "$ns_bin/omarchy-boot-backend"
+      run_in_ns_with_limine 1a1b26 c0caf5 e68e0d f7768e
+      [[ ! -e $ns_unmounted_esp/loader/credentials/omarchy-splash.cred ]] || fail "boot backend none skips writing the ESP splash credential"
+      if grep -q '^# ' "$ns_dir/colors"; then
+        fail "boot backend none writes clean login colors without a retry comment"
+      fi
+      pass "omarchy-theme-set-splash-colors skips the ESP when omarchy-boot-backend is none"
+
+      printf '#!/bin/bash\necho limine\n' >"$ns_bin/omarchy-boot-backend"
+      chmod +x "$ns_bin/omarchy-boot-backend"
+      if err_out=$(run_in_ns_with_limine 1a1b26 c0caf5 e68e0d f7768e 2>&1); then
+        fail "boot backend limine still fails when ESP_PATH is not mounted"
+      fi
+      [[ $err_out == *"is not mounted"* ]] || fail "boot backend limine reports unmounted ESP_PATH" "$err_out"
+      grep -q '^# ' "$ns_dir/colors" || fail "unmounted ESP_PATH marks login colors for retry"
+      pass "omarchy-theme-set-splash-colors still fails when limine ESP_PATH is unmounted"
+    fi
   else
     skip "/var/lib/omarchy/login or $ns_esp missing; skipping real shutdown.png publishing test"
   fi
